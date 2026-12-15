@@ -394,10 +394,12 @@
   }
 
   function fetchMinute(code){
-    var url = 'https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=' + code + '&r=' + Date.now();
+    // day/query 返回最近 5 个交易日的分时，data[code].data[0] 为最新交易日
+    var url = 'https://web.ifzq.gtimg.cn/appstock/app/day/query?code=' + code + '&r=' + Date.now();
     return fetch(url).then(function(r){ return r.json(); }).then(function(j){
-      var d = j.data && j.data[code] && j.data[code].data || {};
-      return {date: d.date, rows: d.data || []};
+      var arr = (j.data && j.data[code] && j.data[code].data) || [];
+      var d = arr[0] || {};
+      return {date: d.date, prec: d.prec, rows: d.data || []};
     });
   }
 
@@ -469,13 +471,21 @@
         var timeMap = {};
         list.forEach(function(m){ m.rows.forEach(function(r){ var t = r.split(' ')[0]; timeMap[t] = 1; }); });
         var times = Object.keys(timeMap).sort();
+        // 盘后（15:00 之后）只有个别股票有数据，会拉偏等权均值，只保留 15:00 前且多数股票有数据的时刻
+        var cover = {};
+        list.forEach(function(m){ m.rows.forEach(function(r){ var t = r.split(' ')[0]; if(t <= '1500') cover[t] = (cover[t]||0) + 1; }); });
+        var need = Math.max(1, Math.ceil(stocks.length / 2));
+        times = times.filter(function(t){ return t <= '1500' && (cover[t]||0) >= need; });
         if(!times.length) return;
+        var rawDate = '';
+        list.some(function(m){ if(m.date){ rawDate = String(m.date); return true; } return false; });
+        var dLabel = rawDate.length === 8 ? (rawDate.slice(0,4)+'-'+rawDate.slice(4,6)+'-'+rawDate.slice(6,8)) : (qdate || '');
         // 各股按时间索引
         var series = [];
         stocks.forEach(function(s){
           var qq = q[s.tx] || {};
-          var prev = qq.prev_close || s.last_close;
           var m = list[stocks.indexOf(s)];
+          var prev = qq.prev_close || m.prec || s.last_close;
           var map = {};
           m.rows.forEach(function(r){ var p = r.split(' '); if(p.length>=2) map[p[0]] = parseFloat(p[1]); });
           series.push({prev: prev, map: map});
@@ -487,12 +497,12 @@
           return vals.length ? (vals.reduce(function(a,b){return a+b;},0)/vals.length*100) : null;
         });
         // 指数分时
-        Promise.all(['sh000300','sz399006'].map(fetchMinute)).then(function(idxList){
+        Promise.all(['sh000300','sz399006'].map(function(c){ return fetchMinute(c).catch(function(){ return {date:rawDate, prec:null, rows:[]}; }); })).then(function(idxList){
           var idx = {};
           idxList.forEach(function(m, i){
             var code = ['sh000300','sz399006'][i];
             var qq = q[code.slice(2)] || q[code];
-            var prev = qq && qq.prev_close ? qq.prev_close : null;
+            var prev = (qq && qq.prev_close) ? qq.prev_close : (m.prec || null);
             var map = {};
             m.rows.forEach(function(r){ var p=r.split(' '); if(p.length>=2) map[p[0]] = parseFloat(p[1]); });
             idx[code] = {prev: prev, map: map};
@@ -510,8 +520,8 @@
             {name:'创业板指', type:'line', data:mk('sz399006'), showSymbol:false, lineStyle:{width:1.4, color:B2}, itemStyle:{color:B2}}
           ];
           chartIntra.setOption(opt, true);
-          $('intraTag').textContent = qdate || '实时';
-        });
+          $('intraTag').textContent = dLabel || '实时';
+        }).catch(function(e){ console && console.warn && console.warn(e); });
       });
   }
 
